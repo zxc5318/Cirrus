@@ -51,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -137,6 +138,14 @@ fun NowPlayingScreen(
     val dismissTravel = remember { mutableFloatStateOf(2000f) }
     val dismissAction by rememberUpdatedState(onDismiss)
     val trackId = playbackState.currentTrack?.id
+    val view = LocalView.current
+    DisposableEffect(active, settings.keepScreenOn, view) {
+        val shouldKeepOn = active && settings.keepScreenOn
+        view.keepScreenOn = shouldKeepOn
+        onDispose {
+            if (shouldKeepOn) view.keepScreenOn = false
+        }
+    }
     LaunchedEffect(active, formFactor.isTablet, tabletTab, trackId) {
         if (active && formFactor.isTablet && tabletTab == StageTab.COMMENTS && trackId != null && trackId > 0) {
             onOpenComments()
@@ -189,7 +198,7 @@ fun NowPlayingScreen(
             if (formFactor.isTablet) {
                 var stageTouchNonce by remember { mutableIntStateOf(0) }
                 var stageImmersive by remember { mutableStateOf(false) }
-                val immersiveTab = tabletTab == StageTab.LYRICS || tabletTab == StageTab.FLOW
+                val immersiveTab = tabletTab == StageTab.LYRICS || tabletTab == StageTab.FLOW || tabletTab == StageTab.ANALYSIS
                 LaunchedEffect(tabletTab, playbackState.isPlaying, stageTouchNonce, sheet) {
                     if (!immersiveTab || !playbackState.isPlaying || sheet != null) {
                         stageImmersive = false
@@ -220,8 +229,16 @@ fun NowPlayingScreen(
                         .safeDrawingPadding(),
                 ) {
                     Box(Modifier.graphicsLayer { alpha = chromeAlpha }) {
-                        WideStageHeader(tabletTab, { stageTouchNonce++; tabletTab = it }, onDismiss,
-                            { stageTouchNonce++; sheet = "style" }, { stageTouchNonce++; sheet = "effects" })
+                        WideStageHeader(
+                            selected = tabletTab,
+                            onSelect = { stageTouchNonce++; tabletTab = it },
+                            onDismiss = onDismiss,
+                            keepScreenOn = settings.keepScreenOn,
+                            onToggleKeepScreenOn = { stageTouchNonce++; onUpdateSettings { it.copy(keepScreenOn = !it.keepScreenOn) } },
+                            onStyle = { stageTouchNonce++; sheet = "style" },
+                            onEffects = { stageTouchNonce++; sheet = "effects" },
+                            accent = accent,
+                        )
                     }
                     if (tabletTab == StageTab.FLOW) {
                         WideLyricsPanel(true, settings, lyrics, positionMsFlow, playbackState.isPlaying,
@@ -252,8 +269,10 @@ fun NowPlayingScreen(
                             transport = {
                                 ProgressBarSection(positionMsFlow,
                                     playbackState.durationMs.takeIf { it > 0 } ?: playbackState.currentTrack?.durationMs ?: 0L,
-                                    trackId, playbackState.isPlaying, onSeek)
-                                TransportRow(playbackState, onTogglePlayPause, onSkipNext, onSkipPrevious, compact = true)
+                                    trackId, playbackState.isPlaying, onSeek, minimal = stageImmersive)
+                                Box(Modifier.graphicsLayer { alpha = chromeAlpha }) {
+                                    TransportRow(playbackState, onTogglePlayPause, onSkipNext, onSkipPrevious, compact = true)
+                                }
                             },
                         )
                     } else {
@@ -310,7 +329,7 @@ fun NowPlayingScreen(
             } else {
                 var phoneTouchNonce by remember { mutableIntStateOf(0) }
                 var phoneImmersive by remember { mutableStateOf(false) }
-                val phoneImmersivePage = pager.currentPage == 1 || pager.currentPage == 2
+                val phoneImmersivePage = pager.currentPage in 0..3
                 LaunchedEffect(pager.currentPage, playbackState.isPlaying, phoneTouchNonce, sheet) {
                     if (!phoneImmersivePage || !playbackState.isPlaying || sheet != null) {
                         phoneImmersive = false
@@ -404,15 +423,19 @@ private enum class StageTab(val title: String) {
 @Composable
 private fun WideStageHeader(
     selected: StageTab, onSelect: (StageTab) -> Unit, onDismiss: () -> Unit,
+    keepScreenOn: Boolean, onToggleKeepScreenOn: () -> Unit,
     onStyle: () -> Unit, onEffects: () -> Unit,
+    accent: Color,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 24.dp)) {
         CloudySegmentedControl(StageTab.entries.toList(), selected, { it.title }, onSelect,
-            Modifier.align(Alignment.CenterStart).width((maxWidth - 190.dp).coerceAtLeast(360.dp)))
-        Box(Modifier.align(Alignment.CenterEnd).padding(end = 96.dp)) {
+            Modifier.align(Alignment.CenterStart).width((maxWidth - 238.dp).coerceAtLeast(320.dp)))
+        Box(Modifier.align(Alignment.CenterEnd).padding(end = 144.dp)) {
             StageIcon(Icons.Default.KeyboardArrowDown, "收起", onDismiss, glyphSize = 19.dp, touchSize = 40.dp, glass = true)
         }
         Row(Modifier.align(Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StageIcon(Icons.Default.LightMode, if (keepScreenOn) "关闭屏幕常亮" else "开启屏幕常亮",
+                onToggleKeepScreenOn, tint = if (keepScreenOn) accent else Color.White, glyphSize = 18.dp, touchSize = 40.dp, glass = true)
             StageIcon(Icons.Outlined.Palette, "背景与玻璃风格", onStyle, glyphSize = 18.dp, touchSize = 40.dp, glass = true)
             StageIcon(Icons.Default.Equalizer, "10 段均衡器", onEffects, glyphSize = 18.dp, touchSize = 40.dp, glass = true)
         }
@@ -460,6 +483,7 @@ private fun WideLyricsPanel(
                 { update { it.copy(lyricSparks = !it.lyricSparks) } }, Role.Checkbox)
             StagePill("译", settings.showTranslation, { update { it.copy(showTranslation = !it.showTranslation) } }, Role.Checkbox)
             StagePill("音", settings.showRomanization, { update { it.copy(showRomanization = !it.showRomanization) } }, Role.Checkbox)
+            StagePill("常亮", settings.keepScreenOn, { update { it.copy(keepScreenOn = !it.keepScreenOn) } }, Role.Checkbox)
         }
     }
 }
@@ -635,6 +659,8 @@ private fun LyricPills(settings: AppSettings, update: ((AppSettings) -> AppSetti
         CloudyChoiceChip(settings.showTranslation, { update { it.copy(showTranslation = !it.showTranslation) } }, label = { Text("译") })
         Spacer(Modifier.width(8.dp))
         CloudyChoiceChip(settings.showRomanization, { update { it.copy(showRomanization = !it.showRomanization) } }, label = { Text("音") })
+        Spacer(Modifier.width(8.dp))
+        CloudyChoiceChip(settings.keepScreenOn, { update { it.copy(keepScreenOn = !it.keepScreenOn) } }, label = { Text("常亮") })
     }
 }
 
@@ -1040,6 +1066,10 @@ private fun StageStyleSheet(settings: AppSettings, update: ((AppSettings) -> App
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("流光歌词火花", Modifier.weight(1f))
                 CloudySwitch(settings.lyricSparks, { value -> update { it.copy(lyricSparks = value) } })
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("播放页屏幕常亮", Modifier.weight(1f))
+                CloudySwitch(settings.keepScreenOn, { value -> update { it.copy(keepScreenOn = value) } })
             }
         }
     }

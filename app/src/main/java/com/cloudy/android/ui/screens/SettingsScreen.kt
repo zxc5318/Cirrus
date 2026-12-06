@@ -208,7 +208,7 @@ private fun SettingsDetails(
     val showGlass = matches(SettingsCategory.APPEARANCE, "液态玻璃 材质")
     val showOpacity = matches(SettingsCategory.APPEARANCE, "液态玻璃 不透明度")
     val showBackdrop = matches(SettingsCategory.STAGE, "背景样式 " + BackdropStyle.entries.joinToString { it.label })
-    val showFollow = matches(SettingsCategory.STAGE, "背景 跟随封面")
+    val showFollow = matches(SettingsCategory.STAGE, "背景 跟随封面 屏幕常亮 常亮")
     val showLyricMode = matches(SettingsCategory.LYRICS, "显示模式 " + LyricDisplayMode.entries.joinToString { it.label })
     val showTranslation = matches(SettingsCategory.LYRICS, "翻译")
     val showRomanization = matches(SettingsCategory.LYRICS, "罗马音 音译")
@@ -260,6 +260,9 @@ private fun SettingsDetails(
                 SettingsCard(cardColor, "效果") {
                     ToggleRow("跟随封面", settings.backdropFollowCover) { value ->
                         vm.updateSettings { it.copy(backdropFollowCover = value) }
+                    }
+                    ToggleRow("播放页屏幕常亮", settings.keepScreenOn) { value ->
+                        vm.updateSettings { it.copy(keepScreenOn = value) }
                     }
                 }
             }

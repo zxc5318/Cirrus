@@ -306,6 +306,7 @@ data class AppSettings(
     val showTranslation: Boolean = true,
     val showRomanization: Boolean = false,
     val lyricSparks: Boolean = true,
+    val keepScreenOn: Boolean = false,
     val audioQuality: AudioQuality = AudioQuality.EXHIGH,
     val downloadQuality: AudioQuality = AudioQuality.LOSSLESS,
     val crossfadeMs: Int = 0,
