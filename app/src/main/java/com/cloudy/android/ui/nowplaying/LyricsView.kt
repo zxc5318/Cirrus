@@ -4,6 +4,7 @@ import android.os.Build
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -25,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
@@ -46,6 +48,7 @@ import com.cloudy.android.data.LyricsParser
 import com.cloudy.android.model.*
 import com.cloudy.android.ui.theme.CloudySerif
 import kotlin.math.abs
+import kotlin.math.sin
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.delay
@@ -153,6 +156,9 @@ private fun LyricsStage(
         }
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
+        if (sparks) {
+            AmbientLyricStardust(accent = accent, modifier = Modifier.matchParentSize())
+        }
         val anchorPx = with(density) { (maxHeight * .3f).toPx() }
         val clampedScale = if (fontScale.isFinite()) fontScale.coerceIn(.75f, 1.45f) else 1f
         val fontSize = 30f * StageMotion.lyricGrow(maxWidth.value) * clampedScale
@@ -218,7 +224,7 @@ private fun LyricsStage(
                         browsing = false; seek(line.startMs)
                     }
                     .padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    SungLine(line, position, active, fontSize, accent)
+                    SungLine(line, position, active, fontSize, accent, if (clear || index < 0) 0f else blur.value)
                     Subtitles(line, translation, romanization, clampedScale)
                 }
             }
@@ -228,57 +234,213 @@ private fun LyricsStage(
 }
 
 @Composable
-private fun SungLine(line: LyricLine, position: () -> Long, active: Boolean, fontSize: Float, accent: Color) {
-    val softGlow = if (active) Shadow(
-        androidx.compose.ui.graphics.lerp(accent, Color.White, .72f).copy(alpha = .40f),
-        Offset.Zero,
-        with(LocalDensity.current) { (fontSize * .18f).sp.toPx() },
-    ) else Shadow.None
-    val style = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = fontSize.sp, fontWeight = FontWeight.ExtraBold,
-        lineHeight = (fontSize * 1.25f).sp, letterSpacing = (-.4).sp, shadow = softGlow)
+private fun AmbientLyricStardust(accent: Color, modifier: Modifier = Modifier) {
+    val active = LocalStageActive.current
+    val clockSec = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        val startNs = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { now ->
+                clockSec.floatValue = (now - startNs) / 1_000_000_000f
+            }
+        }
+    }
+    val warmTint = remember(accent) { androidx.compose.ui.graphics.lerp(accent, Color.White, .76f) }
+    val particles = remember {
+        List(14) { i ->
+            val seed = (i + 1) * 13.37
+            StardustParticle(
+                x = StageMotion.random(seed, 1.0),
+                y = StageMotion.random(seed, 2.0),
+                radiusDp = 1.1f + StageMotion.random(seed, 3.0) * 1.4f,
+                speedY = 0.008f + StageMotion.random(seed, 4.0) * 0.012f,
+                driftX = 0.012f + StageMotion.random(seed, 5.0) * 0.018f,
+                phase = StageMotion.random(seed, 6.0) * 6.283f,
+                twinkleSpeed = 0.55f + StageMotion.random(seed, 7.0) * 0.85f,
+            )
+        }
+    }
+    Canvas(modifier) {
+        val t = clockSec.floatValue
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        for (p in particles) {
+            val cy = (((p.y - t * p.speedY) % 1f) + 1f) % 1f * h
+            val cx = (p.x + sin(t * 0.45f + p.phase) * p.driftX).coerceIn(0.02f, 0.98f) * w
+            val twinkle = (0.35f + 0.65f * (0.5f + 0.5f * sin(t * p.twinkleSpeed + p.phase)))
+            val r = p.radiusDp.dp.toPx()
+            val haloR = r * 4.2f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(warmTint.copy(alpha = 0.45f * twinkle), Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = haloR,
+                ),
+                radius = haloR,
+                center = Offset(cx, cy),
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.82f * twinkle),
+                radius = r,
+                center = Offset(cx, cy),
+            )
+        }
+    }
+}
+
+private data class StardustParticle(
+    val x: Float,
+    val y: Float,
+    val radiusDp: Float,
+    val speedY: Float,
+    val driftX: Float,
+    val phase: Float,
+    val twinkleSpeed: Float,
+)
+
+@Composable
+private fun SungLine(
+    line: LyricLine,
+    position: () -> Long,
+    active: Boolean,
+    fontSize: Float,
+    accent: Color,
+    inactiveBlurDp: Float = 0f,
+) {
+    val density = LocalDensity.current
+    val outerGlowPx = with(density) { (fontSize * .52f).sp.toPx() }
+    val innerGlowPx = with(density) { (fontSize * .18f).sp.toPx() }
+    val glowTint = remember(accent) { androidx.compose.ui.graphics.lerp(accent, Color.White, .78f) }
+    val outerGlow = remember(glowTint, outerGlowPx) {
+        Shadow(glowTint.copy(alpha = .78f), Offset.Zero, outerGlowPx)
+    }
+    val innerGlow = remember(innerGlowPx) {
+        Shadow(Color.White.copy(alpha = .92f), Offset.Zero, innerGlowPx)
+    }
+    // On API < 31 (no RenderEffect), emulate soft-focus depth blur on inactive lines via Shadow.
+    val fallbackBlurShadow = if (!active && Build.VERSION.SDK_INT < 31 && inactiveBlurDp > 0.2f) {
+        val blurPx = with(density) { (inactiveBlurDp * 1.6f).dp.toPx() }
+        Shadow(Color.White.copy(alpha = .58f), Offset.Zero, blurPx)
+    } else Shadow.None
+    val baseColor = when {
+        active -> Color.White.copy(alpha = .40f)
+        Build.VERSION.SDK_INT < 31 && inactiveBlurDp > 0.2f -> Color.White.copy(alpha = .42f)
+        else -> Color.White
+    }
+    val style = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = fontSize.sp,
+        fontWeight = FontWeight.ExtraBold,
+        lineHeight = (fontSize * 1.25f).sp,
+        letterSpacing = (-.4).sp,
+        shadow = fallbackBlurShadow,
+    )
     // Shape the whole line once so kerning, whitespace and line breaks stay stable during the sweep.
     val text = remember(line) { line.words.joinToString("") { it.text }.ifBlank { line.text } }
     val layout = remember { mutableStateOf<TextLayoutResult?>(null) }
-    Text(text, color = Color.White.copy(alpha = if (active && line.words.isNotEmpty()) .38f else 1f), style = style,
+    Text(
+        text = text,
+        color = baseColor,
+        style = style,
         onTextLayout = { layout.value = it },
         modifier = Modifier.drawWithCache {
             val result = layout.value
             var start = 0
-            val slices = if (result == null || result.layoutInput.text.text != text) emptyList() else line.words.map { word ->
-                val end = start + word.text.length
+            val wordSlices = if (result == null || result.layoutInput.text.text != text) emptyList() else line.words.map { word ->
+                val end = (start + word.text.length).coerceAtMost(text.length)
+                val firstLine = if (start < text.length) result.getLineForOffset(start) else 0
+                val lastLine = if (end > start) result.getLineForOffset((end - 1).coerceAtLeast(start)) else firstLine
                 val path = result.getPathForRange(start, end)
                 val bounds = path.getBounds()
                 val rtl = start < text.length && result.getBidiRunDirection(start) == ResolvedTextDirection.Rtl
                 start = end
-                Triple(path, bounds, rtl)
+                WordGlowSlice(firstLine, lastLine, bounds.left, bounds.right, rtl)
             }
-            val completed = Path()
+            val lineWidths = if (result != null) {
+                FloatArray(result.lineCount) { i -> (result.getLineRight(i) - result.getLineLeft(i)).coerceAtLeast(0f) }
+            } else FloatArray(0)
+            val totalWidth = lineWidths.sum().coerceAtLeast(1f)
+            val pad = outerGlowPx.coerceAtLeast(12f)
             onDrawWithContent {
                 drawContent()
                 if (result != null && active) {
                     val now = position()
-                    completed.rewind()
-                    var hasCompleted = false
-                    slices.forEachIndexed { index, (path, bounds, rtl) ->
-                        val progress = LyricsParser.wordProgress(line.words[index], now)
-                        if (progress >= 1f) {
-                            completed.addPath(path)
-                            hasCompleted = true
-                        } else if (progress > 0f && bounds.width > 0f) clipPath(path) {
-                            val litWidth = bounds.width * progress
-                            // Draw crisp un-shadowed fill inside clipPath so no rectangular shadow edge ever appears.
-                            if (rtl) clipRect(left = bounds.right - litWidth) {
-                                drawText(result, color = Color.White)
-                            } else clipRect(right = bounds.left + litWidth) {
-                                drawText(result, color = Color.White)
+                    if (wordSlices.isNotEmpty()) {
+                        for (vLine in 0 until result.lineCount) {
+                            val lineLeft = result.getLineLeft(vLine)
+                            val lineRight = result.getLineRight(vLine)
+                            val lineTop = result.getLineTop(vLine)
+                            val lineBottom = result.getLineBottom(vLine)
+                            var hasLit = false
+                            var allLit = true
+                            var minLitX = Float.POSITIVE_INFINITY
+                            var maxLitX = Float.NEGATIVE_INFINITY
+                            var anyWordOnLine = false
+                            for (wIdx in wordSlices.indices) {
+                                val slice = wordSlices[wIdx]
+                                if (vLine < slice.firstLine || vLine > slice.lastLine) continue
+                                anyWordOnLine = true
+                                val p = LyricsParser.wordProgress(line.words[wIdx], now)
+                                if (p < 1f) allLit = false
+                                if (p <= 0f) continue
+                                hasLit = true
+                                val segLeft = if (vLine == slice.firstLine) slice.left else lineLeft
+                                val segRight = if (vLine == slice.lastLine) slice.right else lineRight
+                                val segWidth = (segRight - segLeft).coerceAtLeast(0f)
+                                if (slice.rtl) {
+                                    val litStart = segRight - segWidth * p
+                                    if (litStart < minLitX) minLitX = litStart
+                                    if (segRight > maxLitX) maxLitX = segRight
+                                } else {
+                                    val litEnd = segLeft + segWidth * p
+                                    if (segLeft < minLitX) minLitX = segLeft
+                                    if (litEnd > maxLitX) maxLitX = litEnd
+                                }
+                            }
+                            if (hasLit && anyWordOnLine) {
+                                val clipLeft = if (minLitX <= lineLeft + 2f) -pad else minLitX
+                                val clipRight = if (allLit || maxLitX >= lineRight - 2f) size.width + pad else maxLitX
+                                clipRect(left = clipLeft, top = lineTop - pad, right = clipRight, bottom = lineBottom + pad) {
+                                    drawText(result, color = Color.White, shadow = outerGlow)
+                                    drawText(result, color = Color.White, shadow = innerGlow)
+                                }
                             }
                         }
+                    } else {
+                        val lineProgress = if (line.durationMs > 0L) {
+                            ((now - line.startMs).toFloat() / line.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 1f
+                        var remaining = totalWidth * lineProgress
+                        for (vLine in 0 until result.lineCount) {
+                            val w = lineWidths[vLine]
+                            if (remaining <= 0f) break
+                            val lineLeft = result.getLineLeft(vLine)
+                            val lineTop = result.getLineTop(vLine)
+                            val lineBottom = result.getLineBottom(vLine)
+                            val full = remaining >= w - 1f
+                            val clipRight = if (full) size.width + pad else lineLeft + remaining
+                            clipRect(left = -pad, top = lineTop - pad, right = clipRight, bottom = lineBottom + pad) {
+                                drawText(result, color = Color.White, shadow = outerGlow)
+                                drawText(result, color = Color.White, shadow = innerGlow)
+                            }
+                            remaining -= w
+                        }
                     }
-                    if (hasCompleted) clipPath(completed) { drawText(result, color = Color.White) }
                 }
             }
-        })
+        },
+    )
 }
+
+private data class WordGlowSlice(
+    val firstLine: Int,
+    val lastLine: Int,
+    val left: Float,
+    val right: Float,
+    val rtl: Boolean,
+)
 
 @Composable
 private fun Subtitles(line: LyricLine, translation: Boolean, romanization: Boolean, fontScale: Float = 1f) {
